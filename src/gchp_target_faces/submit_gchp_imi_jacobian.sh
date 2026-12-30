@@ -21,7 +21,7 @@
 #
 # NUM_NODES and TOTAL_CORES are read from the base IMI config. The IMI
 # makes <run dir name>.run in each run directory from
-# src/geoschem_run_scripts/gchp_ch4_run_spot.template.
+# src/geoschem_run_scripts/gchp_ch4_run.template.
 #
 # To limit how many jobs run at once, set the maximum number of nodes for
 # the partition in the cluster config.

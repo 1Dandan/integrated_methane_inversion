@@ -15,7 +15,7 @@ test_name="dzhang_s3_output_cleanup"
 
 # Directory with the target face directories. 'output' must be an export DRA
 # with new/changed/delete enabled
-test_dir="${HOME}/fsx/dzhang-imi-gchp-output/output"
+test_dir="/fsx/output"
 
 target_prefix=Global_1yr_2025_C36S10 # Do not change!
 start_face=1
@@ -35,7 +35,7 @@ face_time=0-0:30
 
 # For Jacobian runs. These override the #SBATCH lines in the run script
 # template. The number of cores is set by TOTAL_CORES in the IMI config.
-run_partition=spot-24or48
+run_partition=spot48
 run_time=0-2:00
 
 # How often run_segments.sh checks on the runs, in minutes
@@ -77,7 +77,7 @@ storage_safety_factor=1.1
 release_met=true         # met fields every face is done with
 release_products=false   # overpass and .pkl files, once exported to S3
 release_done_faces=true  # restarts, hourly output and products of faces done with a segment
-met_dir="${HOME}/fsx/dzhang-imi-gchp/ExtData/GEOS_0.25x0.3125/GEOS_FP"
+met_dir="/fsx/input/ExtData/GEOS_0.25x0.3125/GEOS_FP"
 
 #--------------------------------------------------------------------------
 # Directories and files
@@ -85,7 +85,7 @@ met_dir="${HOME}/fsx/dzhang-imi-gchp/ExtData/GEOS_0.25x0.3125/GEOS_FP"
 util_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 imi_dir="$(cd "${util_dir}/../.." && pwd)"
 
-template_config="${imi_dir}/config-gchp-imi.yml"   # base config, edit by hand
+template_config="${imi_dir}/envs/aws/config.aws.gchp.c36s10.yml"   # base config, edit by hand
 
 # Nodes and cores for each Jacobian run, from the base IMI config
 run_nodes=$(grep "^NUM_NODES:" "${template_config}" | awk '{print $2}')
@@ -100,14 +100,14 @@ config_name_style=full
 mapping_file="${util_dir}/target_coords_num-sv.csv"
 
 # Files linked into each template_run
-env_file="${imi_dir}/gchp.env"
+env_file="${HOME}/gchp.env"
 cleanup_restarts_script="${util_dir}/removeLocalRestarts.sh"
 
 # Run script of every Jacobian run. Each run directory has its own copy,
 # <run name>.run, which submit_run replaces with this template whenever they
 # differ, so a change to the template reaches every run at its next
 # submission. Jobs already submitted keep the script they were submitted with.
-spot_run_template="${imi_dir}/src/geoschem_run_scripts/gchp_ch4_run_spot.template"
+run_template="${imi_dir}/src/geoschem_run_scripts/gchp_ch4_run.template"
 
 # Inputs downloaded from S3
 dandan_s3_out="s3://dzhang-imi-gchp-output/output"
@@ -199,7 +199,7 @@ run_status() {
 
 # Submit one Jacobian run to an end date, from its own directory, and
 # print the sbatch message. First makes its run script a copy of the current
-# spot_run_template, if it is not already. A link is replaced by a copy, so
+# run_template, if it is not already. A link is replaced by a copy, so
 # that nothing writing to the run script can write into the template.
 # Arguments: run directory, end date YYYYMMDD, maximum days
 submit_run() {
@@ -209,11 +209,11 @@ submit_run() {
     local run_name script
     run_name=$(basename "${run_dir}")
     script="${run_dir}/${run_name}.run"
-    if [[ -L "${script}" ]] || ! cmp -s "${spot_run_template}" "${script}"; then
+    if [[ -L "${script}" ]] || ! cmp -s "${run_template}" "${script}"; then
         rm -f "${script}"
-        cp "${spot_run_template}" "${script}" || return 1
+        cp "${run_template}" "${script}" || return 1
         chmod 755 "${script}"
-        echo -n "run script updated from ${spot_run_template##*/}; "
+        echo -n "run script updated from ${run_template##*/}; "
     fi
     (cd "${run_dir}" && sbatch -p "${run_partition}" -t "${run_time}" \
         -N "${run_nodes}" -n "${run_cores}" \

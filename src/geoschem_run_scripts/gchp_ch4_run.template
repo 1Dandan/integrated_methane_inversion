@@ -5,8 +5,8 @@
 #SBATCH --open-mode=append
 
 # GCHP run script for spot instances, using standard GCHP restart files
-# (Restarts/GEOSChem.Restart.YYYYMMDD_HHMMz.c<N>.nc4). Used for Jacobian
-# runs when UseSpotRunScript is true in the IMI config.
+# (Restarts/GEOSChem.Restart.YYYYMMDD_HHMMz.c<N>.nc4). Used for all GCHP
+# runs of the IMI, on AWS and on other clusters.
 #
 # Usage, from the run directory:
 #   ./<run name>.run                         # run by the IMI (DoJacobian)
@@ -191,10 +191,6 @@ source checkRunSettings.sh >> ${log}
 # Set up for executing GCHP
 #==============================================================================
 
-# Cannon-specific setting to get around connection issues at high # cores
-# Keeping it for AWS just in case
-export OMPI_MCL_btl=openib
-
 # Run GCHP and evenly distribute tasks across nodes
 NX=$( grep NX GCHP.rc | awk '{print $2}' )
 NY=$( grep NY GCHP.rc | awk '{print $2}' )
@@ -209,12 +205,12 @@ set +e
 trap - ERR
 
 #==============================================================================
-# Set up clean handling of spot interruption
+# Set up clean handling of SIGTERM (spot interruption, scancel, time limit)
 #==============================================================================
 
 handle_spot_interruption() {
     echo -e "\n==================================================" | tee -a "${log}"
-    echo "SPOT INTERRUPTION NOTICE RECEIVED AT $(date)" | tee -a "${log}"
+    echo "SIGTERM RECEIVED AT $(date)" | tee -a "${log}"
     echo "Job ${SLURM_JOB_ID} is saving state and terminating..." | tee -a "${log}"
     echo "==================================================" | tee -a "${log}"
 
@@ -225,13 +221,10 @@ handle_spot_interruption() {
         wait "$SRUN_PID" 2>/dev/null
     fi
 
-    echo "Flushing disk buffers..." | tee -a "${log}"
-    sync
-
-    # Checkpoints are renamed by the requeued job when it starts
-    echo "Requeueing job ${SLURM_JOB_ID} at $(date)" | tee -a "${log}"
-    scontrol requeue "${SLURM_JOB_ID}"
-    exit 0
+    # No requeue here: after a node loss Slurm requeues the job itself
+    # (--requeue), and scancel or the time limit should stop it
+    echo "FAILED $(date) job ${SLURM_JOB_ID}: got SIGTERM, see ${log}" >> job_status
+    exit 1
 }
 
 trap 'handle_spot_interruption' SIGTERM SIGINT SIGUSR2

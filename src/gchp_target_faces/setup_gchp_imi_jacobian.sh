@@ -107,7 +107,6 @@ make_face_config() {
 
     cp "${template_config}" "${face_config}"
     set_config "${face_config}" RunName            "\"${face_name}\""
-    set_config "${face_config}" UseSpotRunScript   true
     set_config "${face_config}" TARGET_LON         "${lon}"
     set_config "${face_config}" TARGET_LAT         "${lat}"
     set_config "${face_config}" OutputPath         "\"${test_dir}\""
@@ -160,7 +159,6 @@ echo "Set per face by this script (from gchp_imi_common.sh):"
 echo "  RunName, TARGET_LON, TARGET_LAT  from ${mapping_file}"
 echo "  OutputPath:                 ${test_dir}"
 echo "  NumJacobianTracers:         ${max_num_tracers}"
-echo "  UseSpotRunScript:           true"
 echo "  PruneOutputDir (inversion): ${prune_output}  (prune_output in gchp_imi_common.sh)"
 echo "  StateVectorFile:            ${test_dir}/<face>/StateVector.nc"
 echo "  Target faces:               ${start_face} to ${end_face}"

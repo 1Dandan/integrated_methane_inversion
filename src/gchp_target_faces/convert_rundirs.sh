@@ -3,7 +3,7 @@
 # One-time conversion of target face directories set up and run on another
 # cluster with the IMI's standard GCHP run script (gchp_ch4_run.template),
 # e.g. Dandan's runs, so they can be continued here with these scripts and
-# the spot run script (gchp_ch4_run_spot.template).
+# the run script template (gchp_ch4_run.template).
 #
 # Usage:
 #   ./convert_rundirs.sh            # dry run: print what would change
@@ -36,7 +36,7 @@
 #      values (face_keys below) are taken from the face's own config, i.e.
 #      the copy the IMI saved in the face directory. A face config in
 #      config_dir that already has every key of the base config is kept.
-#      OutputPath is set to test_dir and UseSpotRunScript to true.
+#      OutputPath is set to test_dir.
 #   5. In each Jacobian run directory:
 #      a. Renames dated checkpoints
 #           Restarts/gcchem_internal_checkpoint.YYYYMMDD_HHMMz.nc4
@@ -48,7 +48,7 @@
 #         Midrun_Checkpoint=ON, as in runs set up with the base config. The
 #         run script applies it at the start of every job.
 #      d. Keeps the old run script as <run name>.run.old and replaces it
-#         with the spot run script
+#         with the run script template
 #      e. Links gchp to the executable of the same name (gchp.<N> or
 #         gchp.default) in this IMI's GCHP build, never to one built
 #         elsewhere, and links gchp.env and removeLocalRestarts.sh
@@ -123,8 +123,6 @@ else
     echo "Usage: $0 [--apply]"
     exit 1
 fi
-
-spot_template="${imi_dir}/src/geoschem_run_scripts/gchp_ch4_run_spot.template"
 
 # Checkpoint frequency of the base config (HHMMSS, whole hours), for every run
 checkpoint_freq=$(grep "^Checkpoint_Freq:" "${template_config}" | awk '{print $2}' | tr -d '"')
@@ -303,8 +301,8 @@ if crontab -l 2>/dev/null | grep -v "^ *#" | \
         grep -qE "rename_final_checkpoints|submit_lagging_jacobian_runs"; then
     problem "crontab still runs rename_final_checkpoints or submit_lagging_jacobian_runs. Remove those entries first (crontab -e)."
 fi
-if [[ ! -f "${spot_template}" ]]; then
-    problem "Spot run script ${spot_template} does not exist"
+if [[ ! -f "${run_template}" ]]; then
+    problem "Run script template ${run_template} does not exist"
 fi
 if [[ ! -d "${new_input_dir}" ]]; then
     problem "Input data directory ${new_input_dir} does not exist"
@@ -464,13 +462,13 @@ convert_run_dir() {
     fi
 
     # d. Replace the run script, keeping the old one
-    echo "    replace ${run_name}.run with the spot run script (old one kept as ${run_name}.run.old)"
+    echo "    replace ${run_name}.run with the run script template (old one kept as ${run_name}.run.old)"
     if applying; then
         backup_file "${face_dir}" "${run_dir}/${run_name}.run"
         if [[ -f "${run_name}.run" && ! -e "${run_name}.run.old" ]]; then
             mv "${run_name}.run" "${run_name}.run.old"
         fi
-        cp "${spot_template}" "${run_name}.run"
+        cp "${run_template}" "${run_name}.run"
         chmod 755 "${run_name}.run"
     fi
 
@@ -571,10 +569,6 @@ for ((i_face=start_face; i_face<=end_face; i_face++)); do
             mkdir -p "$(dirname "${config}")"
             make_face_config_from "${face_config}" "${config}"
         fi
-    fi
-    echo "  set UseSpotRunScript: true in ${config}"
-    if applying; then
-        set_config "${config}" UseSpotRunScript true
     fi
 
     # 5. Jacobian run directories

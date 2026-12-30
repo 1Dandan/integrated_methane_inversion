@@ -2,7 +2,7 @@
 ## Documentation @ https://imi.readthedocs.io/en/latest/getting-started/imi-config-file.html
 
 ## General
-RunName: "Global_1yr_2025_C36S10_T006"
+RunName: "Global_1yr_2025_C36S10"
 UseSlurm: true
 SafeMode: false
 S3Upload: false
@@ -12,9 +12,9 @@ UseGCHP: true
 CS_RES: 36
 STRETCH_GRID: true
 STRETCH_FACTOR: 10.0
-TARGET_LAT: 67.0
+TARGET_LAT: 32.0
 # note that target_lon needs to be in range of [-180,180) to accommandate the use of pygeohash for the convection of naming for gridspec file creation, the names for all target_lon > 180 would be the same with pygeohash
-TARGET_LON: 20.0
+TARGET_LON: -104.0
 
 #------------------------------------------------
 #   COMPUTE RESOURCES for GCHP runs
@@ -23,12 +23,6 @@ TARGET_LON: 20.0
 TOTAL_CORES: 48
 NUM_NODES: 1
 NUM_CORES_PER_NODE: 48
-
-## Use the GCHP run script for AWS spot instances for Jacobian runs
-## (src/geoschem_run_scripts/gchp_ch4_run_spot.template). It uses standard
-## GCHP restart names, restarts from the newest checkpoint after a spot
-## interruption, and can also be submitted directly with sbatch.
-UseSpotRunScript: false
 
 ## Period of interest
 StartDate: 20250101
@@ -163,8 +157,8 @@ SetupTemplateRundir: false
 
 SetupHemcoPriorEmisRunDir: false
 SetupSpinupRun: false
-SetupJacobianRuns: true
-SetupInversion: false
+SetupJacobianRuns: false
+SetupInversion: true
 SetupPosteriorRun: false
 # If we only need to calculate Jacobians for emission/BC state vector elements,
 #   which means we only need base run of 0001 and Run0000 is not needed,
@@ -178,19 +172,19 @@ DoHemcoPriorEmis: false
 #  which is exclusive with DoHemcoPriorEmis, default to false
 RegridHemcoPriorEmis: false
 # regrid reference HemcoPriorEmis (assumed to be on C360 grid) to the current GCHP grid (e.g., C36S10)
-ReferencePriorEmisDir: "/home/ec2-user/fsx/dzhang-imi-gchp-output/output/Global_1yr_2025_C360/hemco_prior_emis/OutputDir"
+ReferencePriorEmisDir: "/fsx/output/Global_1yr_2025_C360/hemco_prior_emis/OutputDir"
 DoSpinup: false
 DoJacobian: false
 ReDoJacobian: false
-DoSatelliteDiagnostics: false
+DoSatelliteDiagnostics: true
 # Use satellite diagnostics to compute the Jacobian (i.e. satellite operator) for the inversion
 SatDiagOperator: false
-DoInversion: false
+DoInversion: true
 # If we only need to calculate Jacobians for emission/BC state vector elements,
 #  and if DisableRun0000 is true, we cannot run invert.py to calculate posterior results, 
 #  as Run0000 (and thus obs_GC) will be undefined in the archived pkl file
 #  The purpose of this IMI is to archive Jacobians and to be applied for another inversion
-ArchiveJacobiansOnly: false
+ArchiveJacobiansOnly: true
 DoPosterior: false
 
 ## Delete jacobian_runs/*/OutputDir files both processing stages are finished
@@ -206,7 +200,7 @@ DoPosterior: false
 ##
 ## Where the filesystem exports its own deletes (FSx with a DELETED autoexport
 ##  policy), this is all that is needed to shrink the archive too.
-PruneOutputDir: false
+PruneOutputDir: true
 
 ## IMI preview
 ##   NOTE: RunSetup must be true to run preview
@@ -220,8 +214,8 @@ InversionCPUs: 16
 InversionMemory: 120G
 InversionTime: "0-3:30"
 RequestedTime: "0-3:30"
-SchedulerPartition: "spot-48vcpus"
-InvSchedulerPartition: "postprocess-spot"
+SchedulerPartition: "spot48"
+InvSchedulerPartition: "ondem16"
 ## Max number of simultaneous Jacobian runs from the job array (-1: no limit)
 MaxSimultaneousRuns: -1
 
@@ -280,13 +274,13 @@ AIRS: false
 ##------------------------------------------------------------------
 
 ## Path for IMI runs and output
-OutputPath: "/home/ec2-user/fsx/dzhang-imi-gchp-output/output"
+OutputPath: "/fsx/output"
 
 ## Path to GEOS-Chem input data
-DataPath: "/home/ec2-user/fsx/dzhang-imi-gchp/ExtData"
+DataPath: "/fsx/input/ExtData"
 
 ## Path to TROPOMI Data
-DataPathTROPOMI: "/home/ec2-user/fsx/dzhang-imi-gchp/blended-tropomi"
+DataPathTROPOMI: "/fsx/input/blended-tropomi"
 
 ## Conda environment file
 ## See envs/README to create the Conda environment specified below
@@ -303,11 +297,11 @@ RestartDownload: false
 
 ## Path to initial GEOS-Chem restart file + prefix
 ##   ("YYYYMMDD_0000z.nc4" will be appended)
-RestartFilePrefix: "/home/ec2-user/fsx/dzhang-imi-gchp/blended-boundary-conditions/v2025-12/GEOSChem.BoundaryConditions."
+RestartFilePrefix: "/fsx/input/blended-boundary-conditions/v2025-12/GEOSChem.BoundaryConditions."
 
 ## Path to GEOS-Chem boundary condition files (for regional simulations)
 ## BCversion will be appended to the end of this path. ${BCpath}/${BCversion}
-BCpath: "/home/ec2-user/fsx/dzhang-imi-gchp/blended-boundary-conditions"
+BCpath: "/fsx/input/blended-boundary-conditions"
 BCversion: "v2025-12"
 
 ## Options to download missing GEOS-Chem input data from AWS S3
