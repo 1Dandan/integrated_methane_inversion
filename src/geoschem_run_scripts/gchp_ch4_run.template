@@ -1,284 +1,198 @@
 #!/bin/bash
-##SBATCH -c 1
 
-###############################################################################
-### Sample GCHP run script for Harvard Cannon cluster (using SLURM).
-###
-### -n           : Requests this many cores (across all nodes)
-### -N           : Requests this number of nodes
-### -c 1         : Forces 1 task per CPU (needed after 2024/03/05 SLURM update)
-### --mem        : Requests this amount of memory in GB
-### -p           : Requests these partitions where the job can run
-### -t           : Requests time for the job (days-hours:minutes)
-### --exclusive  : Reserves entire nodes (i.e. to prevent backfilling jobs)
-###############################################################################
+#SBATCH -c 1
+#SBATCH --requeue
+#SBATCH --open-mode=append
 
-# Exit if command fails
-set -e
-
-# Debug option to print all commands executed in this script
-#set -x
-
-# Keep only the newest log file; delete older logs for this run ID
-function prune_logs() {
-    ls -1t "${id}".*.log 2>/dev/null \
-        | tail -n +2 \
-        | xargs -r rm -f --
-}
-
-###############################################################################
-# Recover an undated checkpoint left by the previous run
-###############################################################################
-
-function recover_undated_checkpoint() {
-    local undated_checkpoint="./Restarts/gcchem_internal_checkpoint"
-    local latest_log
-    local normalized_tail
-    local checkpoint_date
-    local dated_checkpoint
-
-    # No exact undated checkpoint exists. Nothing needs to be done.
-    if [[ ! -f "$undated_checkpoint" ]]; then
-        echo "No undated checkpoint found; recovery skipped."
-        return 0
-    fi
-
-    echo "Found undated checkpoint from previous run:"
-    echo "  $undated_checkpoint"
-
-    # Find the latest previous log for this run ID.
-    #
-    # This function is called before the current run creates its new log,
-    # so the newest matching log belongs to a previous run.
-    latest_log=$(
-        ls -1t "${id}".*.log 2>/dev/null |
-            head -n 1
-    )
-
-    if [[ -z "$latest_log" || ! -f "$latest_log" ]]; then
-        echo "WARNING: No previous ${id}.*.log file found." >&2
-        echo "Removing unvalidated undated checkpoint." >&2
-        rm -f -- "$undated_checkpoint"
-        return 0
-    fi
-
-    echo "Checking final 30 lines of:"
-    echo "  $latest_log"
-
-    # Remove whitespace before checking the two completion messages.
-    normalized_tail=$(
-        tail -n 30 -- "$latest_log" |
-            tr -d '[:space:]'
-    )
-
-    if [[ "$normalized_tail" != \
-          *"UsingparallelNetCDFtowritefile:Restarts/gcchem_internal_checkpoint"* ||
-          "$normalized_tail" != \
-          *"NOTusingbufferI/Oforfile:cap_restart"* ]]; then
-
-        echo "WARNING: Required checkpoint messages were not both found." >&2
-        echo "Removing unvalidated undated checkpoint." >&2
-        rm -f -- "$undated_checkpoint"
-        return 0
-    fi
-
-    # Extract the latest GCHP date from the final 30 log lines.
-    # Example:
-    #
-    #   GCHP Date: 2025/01/22
-    #
-    # becomes:
-    #
-    #   20250122
-    checkpoint_date=$(
-        tail -n 30 -- "$latest_log" |
-            sed -nE \
-                's|.*GCHP[[:space:]]+Date:[[:space:]]*([0-9]{4})/([0-9]{2})/([0-9]{2}).*|\1\2\3|p' |
-            tail -n 1
-    )
-
-    if [[ ! "$checkpoint_date" =~ ^[0-9]{8}$ ]]; then
-        echo "WARNING: Could not extract a valid GCHP date." >&2
-        echo "Removing unvalidated undated checkpoint." >&2
-        rm -f -- "$undated_checkpoint"
-        return 0
-    fi
-
-    dated_checkpoint="./Restarts/gcchem_internal_checkpoint.${checkpoint_date}_0000z.nc4"
-
-    # Do not overwrite an existing dated checkpoint.
-    if [[ -e "$dated_checkpoint" ]]; then
-        echo "WARNING: Dated checkpoint already exists:" >&2
-        echo "  $dated_checkpoint" >&2
-        echo "Removing redundant undated checkpoint." >&2
-        rm -f -- "$undated_checkpoint"
-        return 0
-    fi
-
-    echo "Recovering checkpoint from previous run:"
-    echo "  $undated_checkpoint"
-    echo "  -> $dated_checkpoint"
-
-    if ! mv -- "$undated_checkpoint" "$dated_checkpoint"; then
-        echo "ERROR: Failed to rename the undated checkpoint." >&2
-        echo "The undated checkpoint has been retained." >&2
-        return 1
-    fi
-
-    echo "Previous checkpoint recovered successfully."
-}
-
-
-###############################################################################
-# Existing checkpoint functions
-###############################################################################
-
-function has_checkpoint() {
-    compgen -G "./Restarts/gcchem_internal_checkpoint*.nc4" > /dev/null
-}
-
-function last_checkpoint() {
-    ls -1 ./Restarts/gcchem_internal_checkpoint*.nc4 | tail -n 1
-}
-
-function last_checkpoint_datetime() {
-    last_checkpoint | sed 's/\.\/Restarts\/gcchem_internal_checkpoint\.\([1-9][0-9][0-9][0-9][0-9][0-9][0123][0-9]\)_\([0-9][0-9]00\).*/\1 \200/'
-}
-
-# Keep only the most recent internal checkpoints; delete older ones
-function prune_checkpoints() {
-    local keep=1
-
-    ls -1 ./Restarts/gcchem_internal_checkpoint*.nc4 2>/dev/null \
-        | head -n -${keep} \
-        | xargs -r rm -f
-}
-
-
-###############################################################################
-# Output cleanup
-###############################################################################
-
-OUTPUT_DIR="./OutputDir"
-
-# If a checkpoint date is supplied, remove only *.nc4 files dated on or
-# after that date.
+# GCHP run script for spot instances, using standard GCHP restart files
+# (Restarts/GEOSChem.Restart.YYYYMMDD_HHMMz.c<N>.nc4). Used for Jacobian
+# runs when UseSpotRunScript is true in the IMI config.
 #
-# If no checkpoint date is supplied, remove all *.nc4 files.
+# Usage, from the run directory:
+#   ./<run name>.run                         # run by the IMI (DoJacobian)
+#   sbatch -N <nodes> -n <cores> -p <partition> -t <time> <run name>.run [<end_date> <max_days>]
 #
-# Files are selected using filenames only. NetCDF contents are not inspected.
-function remove_output_nc4_files() {
-    local output_dir="$1"
-    local checkpoint_date="${2:-}"
-    local file
-    local filename
-    local file_date
-    local removed=0
+# Nodes, cores, partition and time are not set here. The IMI sets them in
+# its job array, or pass them to sbatch as above.
+#
+# The run stops at END_DATE in CAP.rc or after Run_Duration in
+# setCommonRunSettings.sh, whichever comes first. Passing <end_date> and
+# <max_days> sets these two values in those files, and they stay set for
+# later runs. max_days is a safety limit in case of a typo in the end date.
+#
+# At the start of every job, the start date is taken from file cap_restart,
+# unless Restarts/ has a newer restart file (named GEOSChem.Restart.* or
+# gcchem_internal_checkpoint.*). GCHP code updates cap_restart only when
+# a run finishes, so after an interruption or failure the newest mid-run
+# checkpoint is used, and this script updates cap_restart to match.
+#
+# To rerun from an earlier date, delete the later restart files in addition to
+# resetting cap_restart. A restart file for that date must exist in Restarts/.
+#
+# Output files dated on or after the start date used by this job (after any
+# update of cap_restart above) are deleted, since they may be incomplete,
+# and are rewritten by this run. Earlier output is complete and is kept.
+#
+# If the spot instance is reclaimed, Slurm requeues the job (--requeue)
+# and it continues from the newest checkpoint as above.
+#
+# The result of each job is appended to file job_status as DONE or FAILED.
 
-    if [[ ! -d "$output_dir" ]]; then
-        echo "Output directory does not exist yet; nothing to clean:"
-        echo "  $output_dir"
-        return 0
-    fi
+# Exit if a command fails, including inside functions
+set -eE
 
-    if [[ -n "$checkpoint_date" &&
-          ! "$checkpoint_date" =~ ^[0-9]{8}$ ]]; then
-        echo "ERROR: Invalid checkpoint date: $checkpoint_date" >&2
-        return 1
-    fi
-
-    if [[ -n "$checkpoint_date" ]]; then
-        echo "Removing *.nc4 files dated ${checkpoint_date} or later from:"
-    else
-        echo "No dated checkpoint found."
-        echo "Removing all *.nc4 files from:"
-    fi
-
-    echo "  $output_dir"
-
-    while IFS= read -r -d '' file; do
-
-        if [[ -n "$checkpoint_date" ]]; then
-            filename=${file##*/}
-
-            # Extract YYYYMMDD from filenames ending in:
-            #
-            #   .YYYYMMDD_0000z.nc4
-            if [[ "$filename" =~ \.([0-9]{8})_0000z\.nc4$ ]]; then
-                file_date=${BASH_REMATCH[1]}
-            else
-                # Preserve files whose dates cannot be determined.
-                continue
-            fi
-
-            # YYYYMMDD is fixed-width, so lexical comparison is valid.
-            if [[ "$file_date" < "$checkpoint_date" ]]; then
-                continue
-            fi
-        fi
-
-        echo "  Removing: $file"
-
-        if ! rm -f -- "$file"; then
-            echo "ERROR: Failed to remove output file:" >&2
-            echo "  $file" >&2
-            return 1
-        fi
-
-        removed=$((removed + 1))
-
-    done < <(
-        find "$output_dir" \
-            -maxdepth 1 \
-            -type f \
-            -name '*.nc4' \
-            -print0
-    )
-
-    echo "Removed ${removed} *.nc4 output file(s)."
+# Write FAILED to job_status if a command fails
+record_failure() {
+    echo "FAILED $(date) job ${SLURM_JOB_ID} at line $1 of ${id}.run" >> job_status
 }
+trap 'record_failure ${LINENO}' ERR
 
-
-###############################################################################
-# Initialize run
-###############################################################################
-
-# Define version ID
-id=namename
-
-# Remove old logs, but retain the newest previous log for checkpoint recovery.
-prune_logs
-
-# Recover a useful undated checkpoint left by the previous run.
-#
-# This happens before the checkpoint and output-cleanup decisions.
-recover_undated_checkpoint
-
-## Define GEOS-Chem log file
-log="$id.$(date +"%Y%m%d_%H%M").log"
-
-echo "===> Run (Job ${SLURM_JOB_ID:-unknown}) started at $(date)" >> "$log"
-
-instance_type=""
+echo -e "\nJob ${SLURM_JOB_ID} started at $(date)"
+echo "Times this job has been requeued: ${SLURM_RESTART_COUNT:-0}"
 if command -v ec2-metadata >/dev/null 2>&1; then
-    instance_type=$(timeout 2 ec2-metadata -t 2>/dev/null | awk '{print $2}') || true
+    echo "Using AWS $(ec2-metadata -t)"
 fi
 
-if [[ -n "$instance_type" ]]; then
-    printf '\nUsing AWS %s\n\n' "$instance_type" >> "$log"
+#==============================================================================
+# Run settings
+#==============================================================================
+
+# Run ID for the log file name: the run directory name, e.g. <RunName>_0001
+id=$(basename "$PWD")
+
+# Grid resolution, used in restart file names
+N=$(grep "CS_RES=" setCommonRunSettings.sh | cut -c 8- | xargs)
+
+# Set end date and maximum duration if passed
+if [[ $# -eq 2 ]]; then
+    sed -i -E "s|(END_DATE:[[:space:]]*)[0-9]{8}|\1${1}|" CAP.rc
+    new_dur=$(printf "%08d 000000" "$2")
+    sed -i "s|\(Run_Duration=\"\)[^\"]*|\1${new_dur}|" setCommonRunSettings.sh
+    echo "Maximum duration [days]: $2"
+elif [[ $# -ne 0 ]]; then
+    echo "Usage: sbatch ${id}.run [<end_date YYYYMMDD> <max_days>]"
+    exit 1
+fi
+end_date=$(awk '/^END_DATE:/ {print $2}' CAP.rc)
+echo "End date: ${end_date}"
+
+#==============================================================================
+# Find the start date and the restart file
+#==============================================================================
+
+# Function to rename GCHP mid-run checkpoints to standard restart names:
+#   Restarts/gcchem_internal_checkpoint.YYYYMMDD_HHMMz.nc4
+#   -> Restarts/GEOSChem.Restart.YYYYMMDD_HHMMz.c<N>.nc4
+# GCHP also writes a checkpoint at the run start time. If the restart the
+# run started from already has the standard name, the checkpoint is a duplicate
+# and is deleted. Otherwise it is the only copy and is renamed.
+# Argument: run start time as YYYYMMDD_HHMM
+rename_checkpoints() {
+    local start_stamp=$1
+    local file stamp
+    for file in Restarts/gcchem_internal_checkpoint.*z.nc4; do
+        [[ -e "${file}" ]] || continue
+        stamp=${file#Restarts/gcchem_internal_checkpoint.}
+        stamp=${stamp%z.nc4}
+        if [[ "${stamp}" == "${start_stamp}" && \
+              -e "Restarts/GEOSChem.Restart.${stamp}z.c${N}.nc4" ]]; then
+            rm -f "${file}"
+        else
+            mv -f "${file}" "Restarts/GEOSChem.Restart.${stamp}z.c${N}.nc4"
+            echo "Renamed ${file} to GEOSChem.Restart.${stamp}z.c${N}.nc4"
+        fi
+    done
+}
+
+if [[ ! -f cap_restart ]]; then
+    echo "ERROR: cap_restart does not exist. Create it with the start date, format YYYYMMDD HHMMSS."
+    exit 1
+fi
+read -r cap_date cap_time < cap_restart
+cap_stamp="${cap_date}_${cap_time:0:4}"
+echo "Date in cap_restart: ${cap_stamp}"
+
+# GCHP updates cap_restart only when a run finishes. If the previous job was
+# interrupted, it may have left mid-run checkpoints later than cap_restart,
+# either not yet renamed or already renamed by a job that failed.
+# If so, start from the newest one.
+newest=$(ls -1 Restarts/gcchem_internal_checkpoint.*z.nc4 \
+               Restarts/GEOSChem.Restart.*z.c${N}.nc4 2>/dev/null \
+         | grep -oE '[0-9]{8}_[0-9]{4}' | sort | tail -n 1)
+if [[ -n "${newest}" && "${newest}" > "${cap_stamp}" ]]; then
+    echo "${newest:0:8} ${newest:9:4}00" > cap_restart
+    echo "Updated cap_restart to newest mid-run checkpoint ${newest}"
+fi
+rename_checkpoints "${cap_stamp}"
+
+# If the previous job finished but stopped before renaming its final
+# checkpoint, rename it now. Otherwise it is incomplete, so delete it.
+read -r start_date start_time < cap_restart
+start_stamp="${start_date}_${start_time:0:4}"
+restart_file=Restarts/GEOSChem.Restart.${start_stamp}z.c${N}.nc4
+if [[ -f Restarts/gcchem_internal_checkpoint && ! -e ${restart_file} ]]; then
+    mv Restarts/gcchem_internal_checkpoint ${restart_file}
+    echo "Renamed final checkpoint of previous job to ${restart_file}"
+fi
+rm -f Restarts/gcchem_internal_checkpoint
+
+# removeLocalRestarts.sh keeps all Jan 1 restarts, the first restart,
+# the newest restart, and the one before it
+if [[ -x removeLocalRestarts.sh ]]; then
+    ./removeLocalRestarts.sh
+fi
+
+echo "Start date that will be used: ${start_stamp}"
+if [[ ! "${start_date}" < "${end_date}" ]]; then
+    echo "Start date is not before end date ${end_date}. Nothing to run."
+    echo "DONE $(date) job ${SLURM_JOB_ID}: already at end date ${end_date}" >> job_status
+    exit 0
+fi
+
+#==============================================================================
+# Delete output files that this run will rewrite
+#==============================================================================
+
+# Output files are named GEOSChem.<collection>.YYYYMMDD_HHMMz.nc4. Files
+# dated before the start date are complete and are kept.
+for file in OutputDir/*.nc4; do
+    [[ -e "${file}" ]] || continue
+    if [[ "${file}" =~ \.([0-9]{8})_[0-9]{4}z\.nc4$ ]]; then
+        file_date=${BASH_REMATCH[1]}
+        if [[ ! "${file_date}" < "${start_date}" ]]; then
+            rm -f "${file}"
+        fi
+    fi
+done
+
+#==============================================================================
+# Set up GCHP log, config files, restart link and environment
+#==============================================================================
+
+# All requeued jobs with the same end date write to the same log
+log=${id}.ends_${end_date}.log
+echo -e "\n===> Job ${SLURM_JOB_ID} started at $(date)" >> ${log}
+echo "Times this job has been requeued: ${SLURM_RESTART_COUNT:-0}" >> ${log}
+echo "Start date ${start_stamp}, end date ${end_date}" >> ${log}
+if command -v ec2-metadata >/dev/null 2>&1; then
+    echo "Using AWS $(ec2-metadata -t)" >> ${log}
+fi
+
+source setCommonRunSettings.sh >> ${log}
+source setRestartLink.sh >> ${log}
+if [[ -f gchp.env ]]; then
+    source gchp.env >> ${log}
 else
-    printf '\nNot running on AWS, or EC2 metadata is unavailable\n\n' >> "$log"
+    echo "gchp.env not found. Assuming environment is already loaded." >> ${log}
 fi
-# Remove error status file if present
-rm -f .error_status_file.txt
-echo "Writing output to ${log}"
+source checkRunSettings.sh >> ${log}
 
-
-###############################################################################
-# Configure GCHP
-###############################################################################
+#==============================================================================
+# Set up for executing GCHP
+#==============================================================================
 
 # Cannon-specific setting to get around connection issues at high # cores
+# Keeping it for AWS just in case
 export OMPI_MCL_btl=openib
 
 # Run GCHP and evenly distribute tasks across nodes
@@ -290,168 +204,84 @@ if [[ $(( ${coreCount} % ${SLURM_NNODES} )) > 0 ]]; then
     planeCount=$(( ${planeCount} + 1 ))
 fi
 
-
-###############################################################################
-# Configure restart
-###############################################################################
-
-# Get initial start date
-START_DATE=$(awk '/^[[:space:]]*BEG_DATE:/ {$1=""; sub(/^[[:space:]]+/, ""); print}' CAP.rc)
-if [[ "${START_DATE}" = "" ]]; then
-    echo "ERROR: cap_restart is empty! Write your simulation start date 'YYYYMMDD 000000' to cap_restart." >> "$log"
-fi
-N=$(grep "CS_RES=" setCommonRunSettings.sh | cut -c 8- | xargs)
-initial_restart=./Restarts/GEOSChem.Restart.${START_DATE:0:8}_0000z.c${N}.nc4
-
-if [ ! -f "$initial_restart" ]; then
-    echo "ERROR: inital restart file of ${initial_restart} does not exist! Set a soft link for your initial restart file." >> "$log"
-fi
-
-# Remove the initial checkpoint file if it exists
-# as it will always be created at the start (when Checkpoint_Freq=HHMMSS)
-# but cannot be overwritten and thus will cause a running error
-initial_checkpoint=./Restarts/gcchem_internal_checkpoint.${START_DATE:0:8}_0000z.nc4
-rm -f "$initial_checkpoint"
-
-# Empty means no dated checkpoint was found.
-CHECKPOINT_DATE=""
-
-if has_checkpoint; then
-    RESTART_FILE=$(last_checkpoint)
-    RESTART_DATE=$(last_checkpoint_datetime)
-    CHECKPOINT_DATE="${RESTART_DATE:0:8}"
-    echo "$RESTART_DATE" > cap_restart
-    # Prune old internal checkpoints, keeping the most recent as backup
-    prune_checkpoints
-
-    ln -nsf "$RESTART_FILE" gchp_restart.nc4
-else
-    echo "$START_DATE" > cap_restart
-    # Run setCommonRunSettings.sh only at initial start date
-    # as running it will update GCHP.rc to the new cap_restart and cause
-    # conflicting writes to an existing checkpoint
-    ./setCommonRunSettings.sh
-
-    ln -nsf "$initial_restart" gchp_restart.nc4
-fi
-rm -f ./Restarts/gcchem_internal_checkpoint
-
-###############################################################################
-# Remove output files that will be recreated
-###############################################################################
-
-# With a checkpoint:
-#   Remove only *.nc4 outputs dated on or after the checkpoint date.
-#
-# Without a checkpoint:
-#   Remove every *.nc4 file from OutputDir.
-if ! remove_output_nc4_files "$OUTPUT_DIR" "$CHECKPOINT_DATE"; then
-    echo "ERROR: Failed while removing existing output files." |
-        tee -a "$log" >&2
-    exit 1
-fi
-
-###############################################################################
-# Run GCHP
-###############################################################################
-
-# Allow the script to continue after the intentionally cancelled srun step.
+# Turn off exit on error so the script can finish if GCHP exits early
 set +e
+trap - ERR
 
-# This script has one srun command, so its Slurm step is .0.
-# For an array task, this produces an ID such as 12240_4.0.
-if [[ -n "${SLURM_ARRAY_JOB_ID:-}" &&
-      -n "${SLURM_ARRAY_TASK_ID:-}" ]]; then
-    gchp_step_id="${SLURM_ARRAY_JOB_ID}_${SLURM_ARRAY_TASK_ID}.0"
-else
-    gchp_step_id="${SLURM_JOB_ID}.0"
-fi
+#==============================================================================
+# Set up clean handling of spot interruption
+#==============================================================================
 
-srun_error_log="slurm-${gchp_step_id}.stderr"
-rm -f -- "$srun_error_log"
+handle_spot_interruption() {
+    echo -e "\n==================================================" | tee -a "${log}"
+    echo "SPOT INTERRUPTION NOTICE RECEIVED AT $(date)" | tee -a "${log}"
+    echo "Job ${SLURM_JOB_ID} is saving state and terminating..." | tee -a "${log}"
+    echo "==================================================" | tee -a "${log}"
 
-echo '===> Executing GCHP at' `date` >> $log
-# Run GCHP in the background so this shell can monitor the log.
-srun \
-    -n "${coreCount}" \
-    -N "${SLURM_NNODES}" \
-    -m "plane=${planeCount}" \
-    --mpi=pmix \
-    ./gchp >> "$log" 2>> "$srun_error_log" &
-
-srun_pid=$!
-
-echo "Started GCHP step: $gchp_step_id" >> "$log"
-
-# Monitor the final log lines while GCHP is running.
-while kill -0 "$srun_pid" 2>/dev/null; do
-    sleep 2
-
-    normalized_tail=$(
-        tail -n 30 -- "$log" 2>/dev/null |
-            tr -d '[:space:]'
-    )
-
-    if [[ "$normalized_tail" == \
-          *"UsingparallelNetCDFtowritefile:Restarts/gcchem_internal_checkpoint"* &&
-          "$normalized_tail" == \
-          *"NOTusingbufferI/Oforfile:cap_restart"* &&
-          -s "./Restarts/gcchem_internal_checkpoint" ]]; then
-
-        {
-            echo
-            echo "Completed checkpoint detected."
-            echo "Waiting 60 seconds before cancelling GCHP step: $gchp_step_id"
-        } >> "$log"
-
-        sleep 60
-
-        # GCHP may have exited naturally during the 60-second wait.
-        if ! kill -0 "$srun_pid" 2>/dev/null; then
-            echo "GCHP step exited naturally during the 60-second wait." \
-                >> "$log"
-            break
-        fi
-
-        {
-            echo "60-second wait complete."
-            echo "Cancelling GCHP step: $gchp_step_id"
-        } >> "$log"
-
-        # Cancel only the srun/GCHP step, not the surrounding batch script.
-        if scancel --signal=TERM "$gchp_step_id"; then
-            break
-        else
-            echo "WARNING: Failed to cancel $gchp_step_id; retrying." \
-                >> "$log"
-        fi
+    # Forward SIGTERM to srun and wait for GCHP/MPI to shut down
+    if [ -n "$SRUN_PID" ] && kill -0 "$SRUN_PID" 2>/dev/null; then
+        echo "Sending SIGTERM to srun process (${SRUN_PID})..." | tee -a "${log}"
+        kill -TERM "$SRUN_PID" 2>/dev/null
+        wait "$SRUN_PID" 2>/dev/null
     fi
-done
 
-# Wait until the cancelled srun step has fully exited.
-# Its nonzero status is expected and intentionally ignored.
-wait "$srun_pid" || true
-echo '===> Execution of GCHP done at' `date` >> $log
-echo "GCHP step has stopped; continuing to checkpoint renaming." >> "$log"
+    echo "Flushing disk buffers..." | tee -a "${log}"
+    sync
 
-###############################################################################
-# Rename final checkpoint
-###############################################################################
+    # Checkpoints are renamed by the requeued job when it starts
+    echo "Requeueing job ${SLURM_JOB_ID} at $(date)" | tee -a "${log}"
+    scontrol requeue "${SLURM_JOB_ID}"
+    exit 0
+}
 
-# Rename final gcchem_internal_checkpoint if new start time is okay
-new_start_str=$(cat cap_restart)
-if [[ "${new_start_str:0:8}" = "${START_DATE:0:8}" ||
-      "${new_start_str}" = "" ]]; then
+trap 'handle_spot_interruption' SIGTERM SIGINT SIGUSR2
 
-    echo "ERROR: GCHP failed to run to completion. Check the log file for more information." >> "$log"
+#==============================================================================
+# Run the model
+#==============================================================================
+
+echo -e '\n===> Executing GCHP at' `date` >> ${log}
+echo 'Executing GCHP at' `date`
+
+srun -n ${coreCount} -N ${SLURM_NNODES} -m plane=${planeCount} --mpi=pmix ./gchp >> "${log}" 2>&1 &
+SRUN_PID=$!
+wait $SRUN_PID
+SRUN_EXIT_CODE=$?
+
+trap - SIGTERM SIGINT SIGUSR2
+echo "===> GCHP exited with code ${SRUN_EXIT_CODE} at $(date)" >> ${log}
+echo "GCHP exited with code ${SRUN_EXIT_CODE} at $(date)"
+
+# Turn exit on error back on
+set -eE
+trap 'record_failure ${LINENO}' ERR
+
+#==============================================================================
+# Rename checkpoints and check that the run advanced
+#==============================================================================
+
+# Rename mid-run checkpoints even if GCHP failed, so the next job can use them
+rename_checkpoints "${start_stamp}"
+
+# GCHP updates cap_restart only if the run finished
+read -r new_date new_time < cap_restart
+new_stamp="${new_date}_${new_time:0:4}"
+if [[ "${new_stamp}" == "${start_stamp}" ]]; then
+    echo "ERROR: GCHP did not finish (exit code ${SRUN_EXIT_CODE}). See ${log}" | tee -a ${log}
+    echo "FAILED $(date) job ${SLURM_JOB_ID}: GCHP did not finish, see ${log}" >> job_status
     rm -f Restarts/gcchem_internal_checkpoint
     exit 1
-else
-    mv \
-        Restarts/gcchem_internal_checkpoint \
-        Restarts/gcchem_internal_checkpoint.${new_start_str:0:8}_0000z.nc4
+fi
+if [[ ${SRUN_EXIT_CODE} -ne 0 ]]; then
+    echo "WARNING: cap_restart advanced but GCHP exit code was ${SRUN_EXIT_CODE}" | tee -a ${log}
 fi
 
-echo "===> Run (Job ${SLURM_JOB_ID:-unknown}) ended at $(date)" >> "$log"
+# Rename the final checkpoint and point the restart link at it
+mv -f Restarts/gcchem_internal_checkpoint Restarts/GEOSChem.Restart.${new_stamp}z.c${N}.nc4
+source setRestartLink.sh >> ${log}
+echo "Final restart: Restarts/GEOSChem.Restart.${new_stamp}z.c${N}.nc4" >> ${log}
+
+echo "===> Run ended at $(date)" >> ${log}
+echo "DONE $(date) job ${SLURM_JOB_ID}: reached ${new_stamp}" >> job_status
 
 exit 0
